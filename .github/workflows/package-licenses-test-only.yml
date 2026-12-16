@@ -1,0 +1,60 @@
+name: Package license texts (test only)
+
+# Temporary: builds the Debian, Fedora and openSUSE packages with the repository's own
+# Dockerfiles and checks the license texts in them, and runs the decoder's tests with
+# sanitizers on arm64 Linux. Not meant to be merged.
+on:
+  push:
+    branches: [package-licenses-test-only]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [debian, fedora-rpm, opensuse-rpm]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Use a version that RPM accepts
+        # An RPM version can't contain "-", and the RPM Dockerfiles only remove "-DEVELOP".
+        if: matrix.package != 'debian'
+        run: |
+          sed -i 's/^AC_INIT(\[BULK_EXTRACTOR\],\[2\.2\.1-dev\]/AC_INIT([BULK_EXTRACTOR],[2.2.1]/' configure.ac
+          grep -F 'AC_INIT([BULK_EXTRACTOR],[2.2.1],' configure.ac
+      - name: Build, install and run the package
+        run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
+      - name: Check the license texts of the installed package
+        run: docker run --rm --volume "$PWD:/tree:ro" package bash /tree/.github/package-test/check_installed.sh /tree
+
+  release-scripts:
+    name: release scripts write the same license file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash .github/package-test/check_release_scripts.sh
+
+  arm64-sanitizers:
+    name: decmpfs and lzfse tests with ASan and UBSan on arm64 Linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: echo "" | bash etc/CONFIGURE_UBUNTU22LTS.bash
+      - name: Build
+        shell: bash
+        run: |
+          source "$HOME/.bashrc"
+          bash bootstrap.sh
+          flags="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined"
+          ./configure --disable-opt --enable-address-sanitizer "CFLAGS=$flags" "CXXFLAGS=$flags" "LDFLAGS=-fsanitize=address,undefined"
+          make -j4 -C src bulk_extractor test_be
+      - name: Run the tests
+        shell: bash
+        run: bash .github/package-test/check_arm64.sh
