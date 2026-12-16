@@ -27,10 +27,49 @@ jobs:
         run: |
           sed -i 's/^AC_INIT(\[BULK_EXTRACTOR\],\[2\.2\.1-dev\]/AC_INIT([BULK_EXTRACTOR],[2.2.1]/' configure.ac
           grep -F 'AC_INIT([BULK_EXTRACTOR],[2.2.1],' configure.ac
+      - name: Work around what stops this package on upstream's main too
+        # The control jobs below build the same packages from upstream's main without this.
+        run: |
+          case "${{ matrix.package }}" in
+            debian)
+              # dh_auto_build has this flag for __DATE__, but the package's make check doesn't.
+              printf '\noverride_dh_auto_test:\n\tdh_auto_test -- CXXFLAGS="$(CXXFLAGS) -Wno-error=date-time"\n' >> debian/rules
+              tail -n 5 debian/rules ;;
+            fedora-rpm)
+              # expat 2.9.0 deprecates XML_GetCurrentLineNumber, and the build uses -Werror.
+              sed -i 's/XML_GetCurrentLineNumber(parser)/XML_GetCurrentLineNumber64(parser)/' \
+                src/bulk_extractor_restarter.h src/be20_api/dfxml_cpp/src/dfxml_reader.h
+              test "$(grep -r -F 'XML_GetCurrentLineNumber64(parser)' src | wc -l)" = 2 ;;
+            opensuse-rpm)
+              # automake 1.15.1 doesn't create the dependency files of sources named with $(BE20_API_DIR).
+              sed -i 's/--quiet --disable-libewf/--quiet --disable-libewf --disable-dependency-tracking/' \
+                etc/Dockerfile.opensuse-rpm-package
+              grep -F -- '--disable-dependency-tracking' etc/Dockerfile.opensuse-rpm-package ;;
+          esac
       - name: Build, install and run the package
         run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
       - name: Check the license texts of the installed package
         run: docker run --rm --volume "$PWD:/tree:ro" package bash /tree/.github/package-test/check_installed.sh /tree
+
+  control:
+    name: ${{ matrix.package }} from upstream's main, as it is
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [debian, fedora-rpm, opensuse-rpm]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: upstream-main
+      - name: Use a version that RPM accepts
+        if: matrix.package != 'debian'
+        run: |
+          sed -i 's/^AC_INIT(\[BULK_EXTRACTOR\],\[2\.2\.1-dev\]/AC_INIT([BULK_EXTRACTOR],[2.2.1]/' configure.ac
+          grep -F 'AC_INIT([BULK_EXTRACTOR],[2.2.1],' configure.ac
+      - name: Build, install and run the package
+        run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
 
   release-scripts:
     name: release scripts write the same license file
