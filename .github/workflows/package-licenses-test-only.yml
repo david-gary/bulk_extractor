@@ -32,9 +32,12 @@ jobs:
         run: |
           case "${{ matrix.package }}" in
             debian)
-              # dh_auto_build has this flag for __DATE__, but the package's make check doesn't.
+              # dh_auto_build has this flag for __DATE__, but the package's make check doesn't. And
+              # the machine_stats test runs ps, which the container doesn't have.
               printf '\noverride_dh_auto_test:\n\tdh_auto_test -- CXXFLAGS="$(CXXFLAGS) -Wno-error=date-time"\n' >> debian/rules
-              tail -n 5 debian/rules ;;
+              tail -n 5 debian/rules
+              sed -i 's/make pkg-config python3 zlib1g-dev/make pkg-config procps python3 zlib1g-dev/' etc/Dockerfile.debian-package
+              grep -F procps etc/Dockerfile.debian-package ;;
             fedora-rpm)
               # expat 2.9.0 deprecates XML_GetCurrentLineNumber, and the build uses -Werror.
               sed -i 's/XML_GetCurrentLineNumber(parser)/XML_GetCurrentLineNumber64(parser)/' \
@@ -70,6 +73,55 @@ jobs:
           grep -F 'AC_INIT([BULK_EXTRACTOR],[2.2.1],' configure.ac
       - name: Build, install and run the package
         run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
+
+  test-files:
+    name: compile the tests with older GCCs (${{ matrix.tree }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: before the change for GCC 11
+            ref: fdf46b43ecadf7088730b865e63eb7c38e8b2450
+          - tree: now
+            ref: package-licenses-test-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - name: Merge upstream's main, as the pull request's CI does
+        run: |
+          git config user.name test
+          git config user.email test@example.invalid
+          git merge --quiet --no-edit origin/upstream-main
+          git log --oneline -1
+      - name: Install dependencies
+        run: echo "" | bash etc/CONFIGURE_UBUNTU22LTS.bash
+      - name: Compile the test files with the flags of make distcheck
+        shell: bash
+        run: |
+          source "$HOME/.bashrc"
+          bash bootstrap.sh
+          mkdir _build
+          cd _build
+          ../configure --enable-exiv2 --quiet
+          cd src
+          failed=
+          for cxx in g++-10 g++-11 g++-12; do
+            command -v "$cxx" || continue
+            rm -f test_be-test_be*.o
+            if make -k CXX="$cxx -std=gnu++17" test_be-test_be1.o test_be-test_be2.o test_be-test_be3.o > "$cxx.log" 2>&1; then
+              echo "$cxx: no warnings"
+            else
+              echo "$cxx: failed"
+              grep -E "error:|inlined from .*test_be" "$cxx.log"
+              failed=1
+            fi
+          done
+          grep -o -E -- "-O[0-9]" g++-11.log | sort | uniq -c
+          test -z "$failed"
 
   release-scripts:
     name: release scripts write the same license file
