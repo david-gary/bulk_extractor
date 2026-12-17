@@ -33,11 +33,14 @@ jobs:
           case "${{ matrix.package }}" in
             debian)
               # dh_auto_build has this flag for __DATE__, but the package's make check doesn't. And
-              # the machine_stats test runs ps, which the container doesn't have.
+              # the machine_stats test runs ps, which the container doesn't have. The Dockerfile's
+              # last line expects 0 from bulk_extractor -h, which returns 1.
               printf '\noverride_dh_auto_test:\n\tdh_auto_test -- CXXFLAGS="$(CXXFLAGS) -Wno-error=date-time"\n' >> debian/rules
               tail -n 5 debian/rules
               sed -i 's/make pkg-config python3 zlib1g-dev/make pkg-config procps python3 zlib1g-dev/' etc/Dockerfile.debian-package
-              grep -F procps etc/Dockerfile.debian-package ;;
+              sed -i 's/^RUN bulk_extractor -h /RUN bulk_extractor -V /' etc/Dockerfile.debian-package
+              grep -E 'procps|^RUN bulk_extractor -V ' etc/Dockerfile.debian-package
+              test "$(grep -c -E 'procps|^RUN bulk_extractor -V ' etc/Dockerfile.debian-package)" = 2 ;;
             fedora-rpm)
               # expat 2.9.0 deprecates XML_GetCurrentLineNumber, and the build uses -Werror.
               sed -i 's/XML_GetCurrentLineNumber(parser)/XML_GetCurrentLineNumber64(parser)/' \
