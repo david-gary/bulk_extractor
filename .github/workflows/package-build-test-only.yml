@@ -1,0 +1,60 @@
+name: Package builds (test only)
+
+# Temporary: builds the Debian, Fedora 44 and openSUSE Leap 15.6 packages with the
+# repository's own Dockerfiles, from this branch and from upstream's main as it is.
+# Not meant to be merged.
+on:
+  push:
+    branches: [package-build-fixes-test-only]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.package }} (${{ matrix.tree }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [debian, fedora-rpm, opensuse-rpm]
+        tree: [with the fixes, upstream main a8aaeb47]
+        include:
+          - tree: with the fixes
+            ref: package-build-fixes-test-only
+          - tree: upstream main a8aaeb47
+            ref: a8aaeb47d7772c4200f3a789a68816f2b41de679
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+      - name: Use a version that RPM accepts
+        # Not part of the fixes: an RPM version can't contain "-", and the RPM Dockerfiles
+        # only remove "-DEVELOP" from main's 2.2.1-dev. Releases set X.Y.Z.
+        if: matrix.package != 'debian'
+        run: |
+          sed -i 's/^AC_INIT(\[BULK_EXTRACTOR\],\[2\.2\.1-dev\]/AC_INIT([BULK_EXTRACTOR],[2.2.1]/' configure.ac
+          grep -F 'AC_INIT([BULK_EXTRACTOR],[2.2.1],' configure.ac
+      - name: Build, install and run the package
+        run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
+      - name: Versions in the image
+        run: |
+          case "${{ matrix.package }}" in
+            debian) docker run --rm package dpkg-query -W libexpat1-dev automake procps bulk-extractor ;;
+            fedora-rpm) docker run --rm package rpm -q expat-devel automake bulk_extractor ;;
+            opensuse-rpm) docker run --rm package rpm -q libexpat-devel automake bulk_extractor ;;
+          esac
+
+  rpm-version:
+    name: ${{ matrix.package }} with the fixes and main's version 2.2.1-dev (expected to fail)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [fedora-rpm, opensuse-rpm]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build, install and run the package
+        run: docker build --progress=plain --file "etc/Dockerfile.${{ matrix.package }}-package" --tag package .
